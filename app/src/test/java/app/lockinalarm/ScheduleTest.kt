@@ -93,4 +93,36 @@ class ScheduleTest {
         assertFalse(Schedule.closing(10_000, 4_000))
         assertFalse(Schedule.closing(0, 4_000))
     }
+
+    // ---- clocks go back (Berlin, Sun 25 Oct 2026: 03:00 -> 02:00) ----
+    private val nightly = AlarmDef("a", on = true, days = List(7) { 150 }) // 02:30
+    private val firstPass = LocalDateTime.of(2026, 10, 25, 2, 30).atZone(zone).withEarlierOffsetAtOverlap().toInstant().toEpochMilli()
+
+    @Test fun repeatedHourRingsAtTheFirstPass() =
+        assertEquals(firstPass, Schedule.next(nightly, firstPass - 3_600_000, zone))
+
+    @Test fun repeatedHourDoesNotRingTwice() {
+        // 02:10 of the second pass: 02:30 already rang an hour ago
+        val second = LocalDateTime.of(2026, 10, 25, 2, 10).atZone(zone).withLaterOffsetAtOverlap().toInstant().toEpochMilli()
+        assertEquals(ms(LocalDateTime.of(2026, 10, 26, 2, 30)), Schedule.next(nightly, second, zone))
+        assertTrue(Schedule.next(nightly, second, zone) > second)
+    }
+
+    @Test fun nextIsNeverInThePast() {
+        var now = ms(LocalDateTime.of(2026, 10, 24, 20, 0))
+        repeat(24 * 12) { val n = Schedule.next(nightly, now, zone); assertTrue("at $now", n > now); now += 5 * 60_000 }
+    }
+
+    // ---- vacation mode ----
+    @Test fun vacationSkipsDays() {
+        val back = LocalDate.of(2026, 11, 23)
+        assertEquals(ms(t(23, 8, 30)), Schedule.next(weekdays, ms(t(18, 6)), zone, back))
+        assertEquals(ms(t(18, 8, 30)), Schedule.next(weekdays, ms(t(18, 6)), zone, LocalDate.of(2026, 11, 18))) // over: no effect
+        assertEquals(ms(t(18, 8, 30)), Schedule.next(weekdays, ms(t(18, 6)), zone, null))
+    }
+
+    @Test fun vacationKeepsAMidnightRingOnTheDayBack() {
+        val midnight = AlarmDef("a", on = true, days = List(7) { 0 })
+        assertEquals(ms(t(23, 0)), Schedule.next(midnight, ms(t(18, 6)), zone, LocalDate.of(2026, 11, 23)))
+    }
 }

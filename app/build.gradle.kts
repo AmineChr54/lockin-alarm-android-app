@@ -18,8 +18,8 @@ android {
         applicationId = "app.lockinalarm"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     signingConfigs {
@@ -71,6 +71,12 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.material3)
     implementation(libs.kotlinx.coroutines.android)
+    // QR codes for phones without NFC: CameraX for the picture, ZXing to read it (both offline)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.zxing.core)
+    implementation(libs.androidx.print)
 
     testImplementation(libs.junit)
     testImplementation(libs.json) // the real org.json, android.jar only has stubs

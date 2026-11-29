@@ -31,15 +31,27 @@ object Schedule {
         return listOfNotNull(single, weekly).minOrNull()
     }
 
-    /** Epoch millis of the next ring, 0 = none (off, or no times). */
-    fun next(a: AlarmDef, nowMs: Long, zone: ZoneId): Long {
+    /**
+     * Epoch millis of the next ring, 0 = none (off, or no times). [resume] = vacation mode: nothing rings before that day.
+     * When the clocks go back, a time in the repeated hour rings once, at its first occurrence.
+     */
+    fun next(a: AlarmDef, nowMs: Long, zone: ZoneId, resume: LocalDate? = null): Long {
         if (!a.on) return 0
-        return nextLocal(a, LocalDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone))?.atZone(zone)?.toInstant()?.toEpochMilli() ?: 0
+        var from = LocalDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone)
+        resume?.atStartOfDay()?.minusMinutes(1)?.let { if (it.isAfter(from)) from = it }
+        repeat(3) {
+            val t = nextLocal(a, from) ?: return 0
+            // in the repeated hour, atZone picks the first occurrence; if that one is over, it already rang
+            val ms = t.atZone(zone).toInstant().toEpochMilli()
+            if (ms > nowMs + CLOSE_S * 1000) return ms
+            from = t
+        }
+        return 0
     }
 
     /** Like [next], but a ring already promised for the next seconds stays promised. */
-    fun promise(a: AlarmDef, armed: Long, nowMs: Long, zone: ZoneId): Long =
-        if (a.on && armed - nowMs in 1..CLOSE_S * 1000) armed else next(a, nowMs, zone)
+    fun promise(a: AlarmDef, armed: Long, nowMs: Long, zone: ZoneId, resume: LocalDate? = null): Long =
+        if (a.on && armed - nowMs in 1..CLOSE_S * 1000) armed else next(a, nowMs, zone, resume)
 
     /** Too close to its ring to be changed any more. */
     fun closing(armed: Long, nowMs: Long) = armed in 1..nowMs + CLOSE_S * 1000

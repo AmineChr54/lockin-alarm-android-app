@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.time.LocalDate
 import java.util.UUID
 
 /**
@@ -36,8 +37,8 @@ object Store {
     fun photoFile(ctx: Context, id: String) = File(dp(ctx).filesDir, "photo_$id")
 
     // ---------- tags ----------
-    fun tags(ctx: Context): List<TagRef> = array(ctx, "tags").let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { TagRef(it.getString("uid"), it.getString("name")) } }
-    fun setTags(ctx: Context, list: List<TagRef>) = put(ctx) { putString("tags", JSONArray(list.map { JSONObject().put("uid", it.uid).put("name", it.name) }).toString()) }
+    fun tags(ctx: Context): List<TagRef> = array(ctx, "tags").let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { TagRef(it.getString("uid"), it.getString("name"), it.optString("qr").ifEmpty { null }) } }
+    fun setTags(ctx: Context, list: List<TagRef>) = put(ctx) { putString("tags", JSONArray(list.map { JSONObject().put("uid", it.uid).put("name", it.name).put("qr", it.qr ?: "") }).toString()) }
     fun tagName(ctx: Context, uid: String) = tags(ctx).firstOrNull { it.uid == uid }?.name ?: "a removed tag"
 
     // ---------- the running wake-up ----------
@@ -58,6 +59,14 @@ object Store {
     /** Hours before the next ring for the pre-flight check, 0 = off. */
     fun preflightHours(ctx: Context) = p(ctx).getInt("preflightHours", 8)
     fun setPreflightHours(ctx: Context, h: Int) = put(ctx) { putInt("preflightHours", h) }
+
+    /** The alarm volume before a ring forced it up, -1 = nothing to put back. On disk, so a killed ring still restores it. */
+    fun volumeBefore(ctx: Context) = p(ctx).getInt("volumeBefore", -1)
+    fun setVolumeBefore(ctx: Context, v: Int) = put(ctx) { putInt("volumeBefore", v) }
+
+    /** Vacation mode: the first day alarms ring again, null = not paused. */
+    fun pausedUntil(ctx: Context): LocalDate? = p(ctx).getString("pausedUntil", null)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    fun setPausedUntil(ctx: Context, d: LocalDate?) = put(ctx) { if (d == null) remove("pausedUntil") else putString("pausedUntil", d.toString()) }
 
     fun test(ctx: Context): Pair<String, Boolean>? = p(ctx).getString("testId", null)?.let { it to p(ctx).getBoolean("testSilent", false) }
     fun setTest(ctx: Context, id: String, silent: Boolean) = put(ctx) { putString("testId", id).putBoolean("testSilent", silent) }

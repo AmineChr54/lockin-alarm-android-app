@@ -27,8 +27,10 @@ object Checks {
     private fun pkg(ctx: Context) = Uri.parse("package:" + ctx.packageName)
 
     /** Permissions and hardware: set up once. */
-    fun setup(ctx: Context): List<Check> = listOf(
-        nfc(ctx).let { Check("NFC", it?.isEnabled == true, if (it == null) "this phone has no NFC" else "turn it on to scan tags", if (it == null) null else Intent(Settings.ACTION_NFC_SETTINGS)) },
+    fun setup(ctx: Context): List<Check> = listOfNotNull(
+        // a phone without NFC uses QR codes: nothing to fix there
+        nfc(ctx)?.takeIf { Store.tags(ctx).let { t -> t.isEmpty() || t.any { !it.isQr } } }?.let { Check("NFC", it.isEnabled, "turn it on to scan tags", Intent(Settings.ACTION_NFC_SETTINGS)) },
+        if (Store.tags(ctx).none { it.isQr }) null else Check("Camera", Qr.cameraAllowed(ctx), "to scan your QR code", Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg(ctx))),
         Check("Notifications", nm(ctx).areNotificationsEnabled(), "the alarm screen opens through one", Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)),
         Check("Full-screen alarm", Build.VERSION.SDK_INT < 34 || nm(ctx).canUseFullScreenIntent(), "so it shows over the lock screen", if (Build.VERSION.SDK_INT < 34) null else Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg(ctx))),
         Check("Do Not Disturb access", nm(ctx).isNotificationPolicyAccessGranted, "so it shows while DND is on", Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)),
@@ -59,6 +61,8 @@ object Notify {
     var screenShown = false
         private set
     private const val ID_PREFLIGHT = 44
+    private const val ID_MISSED = 45
+    private const val CH_MISSED = "missed"
 
     private fun nm(ctx: Context) = ctx.getSystemService(NotificationManager::class.java)
 
@@ -131,10 +135,25 @@ object Notify {
 
     fun cancelFullScreen(ctx: Context) = nm(ctx).cancel(ID_FULL)
 
+    /** Rings that were too long ago to ring late (the phone was off): say so, a silent miss is the worst kind. */
+    fun missed(ctx: Context, list: List<Pair<String, Long>>) {
+        nm(ctx).createNotificationChannel(NotificationChannel(CH_MISSED, "Missed alarms", NotificationManager.IMPORTANCE_HIGH))
+        val fmt = java.text.SimpleDateFormat("EEE HH:mm", java.util.Locale.ENGLISH)
+        val text = list.joinToString(", ") { (name, at) -> "$name, ${fmt.format(java.util.Date(at))}" }
+        nm(ctx).notify(ID_MISSED, Notification.Builder(ctx, CH_MISSED)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(if (list.size == 1) "Missed alarm" else "Missed ${list.size} alarms")
+            .setContentText("$text. The phone was off")
+            .setStyle(Notification.BigTextStyle().bigText("$text. The phone was off or restarting, too long to ring late."))
+            .setContentIntent(PendingIntent.getActivity(ctx, 12, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .setAutoCancel(true)
+            .build())
+    }
+
     fun preflight(ctx: Context) {
-        val a = Store.alarms(ctx).filter { Engine.nextAt(it) > 0 }.minByOrNull { Engine.nextAt(it) } ?: return
+        val a = Store.alarms(ctx).filter { Engine.nextAt(ctx, it) > 0 }.minByOrNull { Engine.nextAt(ctx, it) } ?: return
         val bad = Checks.tonight(ctx, a).filter { !it.ok }
-        val at = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(Engine.nextAt(a)))
+        val at = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(Engine.nextAt(ctx, a)))
         nm(ctx).createNotificationChannel(NotificationChannel(CH_PREFLIGHT, "Bedtime check", NotificationManager.IMPORTANCE_DEFAULT))
         val text = bad.joinToString("\n") { "${it.label}: ${it.hint}" }
         nm(ctx).notify(ID_PREFLIGHT, Notification.Builder(ctx, CH_PREFLIGHT)

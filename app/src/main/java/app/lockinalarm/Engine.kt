@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import java.time.LocalDate
 import java.time.ZoneId
 
 const val TAG = "LockIn"
@@ -55,7 +56,10 @@ object Engine {
                 Log.w(TAG, "service start blocked, retrying by alarm: $e")
                 clock(ctx, SESSION, now() + 3000)
             }
-        } else ctx.stopService(Intent(ctx, AlarmService::class.java))
+        } else {
+            ctx.stopService(Intent(ctx, AlarmService::class.java))
+            Volume.restore(ctx)
+        }
         when (s.phase) {
             Phase.AWAKE_ASK, Phase.SUNRISE -> if (before.phase != s.phase) Notify.fullScreen(ctx, s)
             else -> Notify.cancelFullScreen(ctx)
@@ -78,12 +82,15 @@ object Engine {
         val n = now()
         val old = Store.armed(ctx)
         if (old.values.any { it in 1..n }) { clock(ctx, RING, n + 1000); return }
+        val today = Schedule.dateOf(n, zone)
+        val resume = Store.pausedUntil(ctx)?.takeIf { it.isAfter(today) }
+        if (resume == null && Store.pausedUntil(ctx) != null) Store.setPausedUntil(ctx, null) // the vacation is over
         val before = Store.alarms(ctx)
-        val alarms = before.map { Schedule.tidy(it, Schedule.dateOf(n, zone)) }
-            // a switch that is on must mean it will ring: a one-off that has rung goes off
+        val alarms = before.map { Schedule.tidy(it, today) }
+            // a switch that is on must mean it will ring: a one-off that has rung goes off (one only skipped by the vacation stays on)
             .map { if (it.on && Schedule.promise(it, old[it.id] ?: 0, n, zone) == 0L) it.copy(on = false) else it }
         if (alarms != before) Store.setAlarms(ctx, alarms)
-        val armed = alarms.associate { it.id to Schedule.promise(it, old[it.id] ?: 0, n, zone) }.filterValues { it > 0 }
+        val armed = alarms.associate { it.id to Schedule.promise(it, old[it.id] ?: 0, n, zone, resume) }.filterValues { it > 0 }
         Store.setArmed(ctx, armed)
         val next = armed.values.minOrNull()
         if (next == null) cancel(ctx, RING) else clock(ctx, RING, next)
@@ -100,6 +107,7 @@ object Engine {
         val (ring, missed) = Schedule.due(armed, now())
         ring.forEach { dispatch(ctx, Event.Due(it)) }
         missed.forEach { Log.w(TAG, "missed $it"); Store.addRecord(ctx, Record(it, armed.getValue(it), -1, 0, 0, exit = false, early = false, missed = true)) }
+        if (missed.isNotEmpty()) Notify.missed(ctx, missed.map { (Store.alarm(ctx, it)?.name ?: "An alarm") to armed.getValue(it) })
         // only forget a promise once it is ringing
         Store.setArmed(ctx, armed - ring.toSet() - missed.toSet())
         rearm(ctx)
@@ -117,7 +125,7 @@ object Engine {
     fun resume(ctx: Context) {
         rearm(ctx)
         val s = Store.session(ctx)
-        if (s.phase == Phase.RINGING) clock(ctx, SESSION, now() + 1000) else scheduleSession(ctx, s)
+        if (s.phase == Phase.RINGING) clock(ctx, SESSION, now() + 1000) else { scheduleSession(ctx, s); Volume.restore(ctx) }
     }
 
     fun test(ctx: Context, id: String, seconds: Int, silent: Boolean) {
@@ -157,7 +165,7 @@ object Engine {
         val s = Store.session(ctx)
         if (s.involves(old.id) && !s.test) return "Not while this alarm is running"
         if (Schedule.closing(Store.armed(ctx)[old.id] ?: 0, now())) return "It's about to ring"
-        return Lock.refuse(old, new, now(), Store.lockHours(ctx), zone)?.let { "Locked: $it 🔒" }
+        return Lock.refuse(old, new, now(), Store.lockHours(ctx), zone, backOn(ctx))?.let { "Locked: $it 🔒" }
     }
 
     /** The own sound file is being replaced: the lock has to know, the key stays "file". */
@@ -176,14 +184,34 @@ object Engine {
 
     fun setLockHours(ctx: Context, h: Int): String? {
         val cur = Store.lockHours(ctx)
-        if (h < cur && (Store.session(ctx).active || Lock.anyLocked(Store.alarms(ctx), now(), cur, zone))) return "Locked until it rings 🔒"
+        if (h < cur && (Store.session(ctx).active || Lock.anyLocked(Store.alarms(ctx), now(), cur, zone, backOn(ctx)))) return "Locked until it rings 🔒"
         Store.setLockHours(ctx, h)
         return null
     }
 
-    fun locked(ctx: Context, a: AlarmDef) = Lock.locked(a, now(), Store.lockHours(ctx), zone)
-    fun anyLocked(ctx: Context) = Lock.anyLocked(Store.alarms(ctx), now(), Store.lockHours(ctx), zone)
-    fun nextAt(a: AlarmDef) = Schedule.next(a, now(), zone)
+    fun locked(ctx: Context, a: AlarmDef) = Lock.locked(a, now(), Store.lockHours(ctx), zone, backOn(ctx))
+    fun anyLocked(ctx: Context) = Lock.anyLocked(Store.alarms(ctx), now(), Store.lockHours(ctx), zone, backOn(ctx))
+    /** Next real ring of [a], vacation mode included. */
+    fun nextAt(ctx: Context, a: AlarmDef) = Schedule.next(a, now(), zone, backOn(ctx))
+
+    // ---------- vacation mode ----------
+    /** The vacation in force: first day ringing again, null = none. */
+    fun backOn(ctx: Context): LocalDate? = Store.pausedUntil(ctx)?.takeIf { it.isAfter(Schedule.dateOf(now(), zone)) }
+
+    /** No alarm rings before [until]; null ends the vacation (always allowed: that's stricter). Returns why not, or null. */
+    @Synchronized
+    fun setPause(ctx: Context, until: LocalDate?): String? {
+        if (until != null) {
+            if (!until.isAfter(Schedule.dateOf(now(), zone))) return "Pick a day after today"
+            if (Store.session(ctx).active) return "Not while an alarm is running"
+            if (Store.armed(ctx).values.any { Schedule.closing(it, now()) }) return "It's about to ring"
+            Lock.refusePause(Store.alarms(ctx), until, now(), Store.lockHours(ctx), zone, backOn(ctx))?.let { return "$it 🔒" }
+        }
+        Store.setPausedUntil(ctx, until)
+        Store.setArmed(ctx, emptyMap()) // every ring is promised anew
+        rearm(ctx)
+        return null
+    }
 
     // ---------- AlarmManager ----------
     private fun am(ctx: Context) = ctx.getSystemService(AlarmManager::class.java)

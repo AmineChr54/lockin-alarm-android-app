@@ -17,6 +17,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import app.lockinalarm.ui.QrScreen
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +71,10 @@ import java.time.format.DateTimeFormatter
 class AlarmActivity : ComponentActivity() {
     private val message = mutableStateOf<String?>(null)
     private val nfcOn = mutableStateOf(true)
+    private val scanning = mutableStateOf(false)
+    private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) scanning.value = true else message.value = "No camera: unlock the phone and allow it in Settings"
+    }
     private var lastUid: String? = null
     private var lastAt = 0L
 
@@ -125,14 +131,16 @@ class AlarmActivity : ComponentActivity() {
     private fun startReader() {
         Checks.nfc(this)?.enableReaderMode(this, { tag ->
             val uid = uidHex(tag.id)
-            runOnUiThread {
-                // one touch can be reported twice
-                val now = System.currentTimeMillis()
-                if (uid == lastUid && now - lastAt < 2000) return@runOnUiThread
-                lastUid = uid; lastAt = now
-                show(scanned(uid))
-            }
+            runOnUiThread { onTag(uid) }
         }, READER_FLAGS, null)
+    }
+
+    /** An NFC tag or a QR code. One touch can be reported twice, and the camera sees a code many times a second. */
+    private fun onTag(uid: String) {
+        val now = System.currentTimeMillis()
+        if (uid == lastUid && now - lastAt < 2000) return
+        lastUid = uid; lastAt = now
+        show(scanned(uid))
     }
 
     /** Says what happened and leaves if there's nothing left to do here. */
@@ -179,10 +187,12 @@ class AlarmActivity : ComponentActivity() {
                 delay(500)
             }
         }
-        LaunchedEffect(s.phase, s.alarmId, s.ringSince) { message.value = null; typing = false }
+        LaunchedEffect(s.phase, s.alarmId, s.ringSince) { message.value = null; typing = false; scanning.value = false }
         brightness(if (s.phase == Phase.SUNRISE) sun(s, now) else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
         if (a == null) return
         when {
+            scanning.value && (s.phase == Phase.RINGING || s.phase == Phase.AWAKE_ASK) ->
+                QrScreen(if (s.phase == Phase.AWAKE_ASK) "Still *up*? Scan it" else "Scan your *QR code*", message.value, { scanning.value = false }) { onTag(Qr.uid(it)) }
             s.phase == Phase.SUNRISE -> Sunrise(sun(s, now), s.until)
             s.phase == Phase.AWAKE_ASK -> StillUp(a, s, now)
             s.phase == Phase.RINGING && typing -> Typing({ typing = false }) { send(Event.ExitTyped) }
@@ -225,12 +235,24 @@ class AlarmActivity : ComponentActivity() {
             Text("seconds, then it rings again without snoozes", style = T.sans(15), color = C.muted, textAlign = TextAlign.Center)
             message.value?.let { Text(it, style = T.sans(15), color = C.bad, textAlign = TextAlign.Center) }
             Spacer(Modifier.height(10.dp))
-            if (a.awakeScan) { Text(starred("Scan a *tag* to answer"), style = T.serif(28)); UnlockAndNfc() }
+            if (a.awakeScan) { Text(starred("Scan a *tag* to answer"), style = T.serif(28)); ScanButtons(a) }
             else BigButton("I'm *up*") { send(Event.Awake) }
         }
     }
 
-    /** What's in the way of a scan: the lock screen or NFC being off. */
+    /** The camera for QR codes, and whatever is in the way of an NFC scan. */
+    @Composable
+    private fun ScanButtons(a: AlarmDef) {
+        if (a.tags.any(Qr::isQr)) {
+            BigButton("Scan *QR code*", color = Color.White, textColor = C.ink) {
+                if (Qr.cameraAllowed(this)) scanning.value = true else askCamera.launch(android.Manifest.permission.CAMERA)
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        if (a.tags.any { !Qr.isQr(it) }) UnlockAndNfc()
+    }
+
+    /** What's in the way of an NFC scan: the lock screen or NFC being off. */
     @Composable
     private fun UnlockAndNfc() {
         val km = getSystemService(KeyguardManager::class.java)
@@ -257,12 +279,13 @@ class AlarmActivity : ComponentActivity() {
                 Spacer(Modifier.weight(1f))
                 Text(a.text, fontFamily = Inter, fontSize = 72.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, lineHeight = 74.sp, color = Color.White, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(10.dp))
-                val target = s.need.firstOrNull()?.let { "*${Store.tagName(this@AlarmActivity, it)}*" + if (s.need.size > 1) " (${s.need.size} to go)" else "" } ?: "your *tag*"
-                Text(starred(if (km.isKeyguardLocked) "Unlock, then scan $target" else "Scan $target to stop it"), style = T.serif(26), color = Color(0xFFE6E4DF), textAlign = TextAlign.Center)
+                val onlyQr = a.tags.isNotEmpty() && a.tags.all(Qr::isQr)
+                val target = s.need.firstOrNull()?.let { "*${Store.tagName(this@AlarmActivity, it)}*" + if (s.need.size > 1) " (${s.need.size} to go)" else "" } ?: if (onlyQr) "your *QR code*" else "your *tag*"
+                Text(starred(if (km.isKeyguardLocked && !onlyQr) "Unlock, then scan $target" else "Scan $target to stop it"), style = T.serif(26), color = Color(0xFFE6E4DF), textAlign = TextAlign.Center)
                 if (now < s.snoozeArmedUntil) Text("Snooze: scan a tag within ${(s.snoozeArmedUntil - now + 999) / 1000} s", style = T.sans(15), color = C.pink)
                 else message.value?.let { Spacer(Modifier.height(10.dp)); Text(it, style = T.sans(15), color = C.bad, textAlign = TextAlign.Center) }
                 Spacer(Modifier.height(20.dp))
-                UnlockAndNfc()
+                ScanButtons(a)
                 Spacer(Modifier.height(12.dp))
                 Pill(
                     when {

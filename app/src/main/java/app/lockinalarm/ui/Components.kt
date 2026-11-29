@@ -68,6 +68,7 @@ enum class Ic(val strokes: List<String>, val fills: List<String> = emptyList()) 
     TRASH(listOf("M5 7 H19 M9 7 V4 H15 V7 M7 7 L8 20 H16 L17 7")),
     NFC(listOf("M7 8 A6 6 0 0 1 7 16 M10.5 6 A9 9 0 0 1 10.5 18 M14 4 A12 12 0 0 1 14 20")),
     CHART(listOf("M5 20 V12 M12 20 V5 M19 20 V9")),
+    PRINT(listOf("M7 9 V4 H17 V9 M7 17 H4 V9 H20 V17 H17 M7 13 H17 V20 H7 Z")),
     LOCK(listOf("M6 11 H18 V20 H6 Z M8.5 11 V8 A3.5 3.5 0 0 1 15.5 8 V11")),
     SHARE(listOf(circle(17f, 5.5f, 2.5f), circle(6f, 12f, 2.5f), circle(17f, 18.5f, 2.5f), "M8.3 10.8 L14.7 6.8 M8.3 13.2 L14.7 17.2"));
 

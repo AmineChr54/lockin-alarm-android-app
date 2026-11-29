@@ -66,7 +66,7 @@ fun AlarmsScreen(nav: Nav, host: Host) {
     val ctx = LocalContext.current
     tick()
     val alarms = Store.alarms(ctx)
-    val next = alarms.map { it to Engine.nextAt(it) }.filter { it.second > 0 }.minByOrNull { it.second }
+    val next = alarms.map { it to Engine.nextAt(ctx, it) }.filter { it.second > 0 }.minByOrNull { it.second }
     val s = Store.session(ctx)
     Page {
         item { Title("Lock In *Alarm*") }
@@ -85,6 +85,7 @@ fun AlarmsScreen(nav: Nav, host: Host) {
                         if (next == null) "Add one below" else next.first.name + " · " + until(next.second) + if (Engine.locked(ctx, next.first)) " · locked" else "",
                         style = T.sans(13), color = C.ink,
                     )
+                    Engine.backOn(ctx)?.let { Text("🌴 Vacation until " + it.minusDays(1).format(DATE), style = T.sans(13, 600), color = C.ink) }
                 }
                 Box(Modifier.align(Alignment.BottomEnd).offset(x = 2.dp, y = 10.dp)) { Mascot(if (s.active) Mood.ACTIVE else Mood.IDLE, 104.dp) }
             }
@@ -94,7 +95,7 @@ fun AlarmsScreen(nav: Nav, host: Host) {
             item { SectionHeader("Before it *works*") }
             item {
                 Group {
-                    if (Store.tags(ctx).isEmpty()) ValueRow("Pair a tag", "pair", "the only thing that stops the alarm") { host.pair(true) }
+                    if (Store.tags(ctx).isEmpty()) ValueRow(if (host.hasNfc) "Pair a tag" else "Make a QR code", if (host.hasNfc) "pair" else "go", "the only thing that stops the alarm") { if (host.hasNfc) host.pair(true) else nav.tab("tags") }
                     todo.forEachIndexed { i, c ->
                         if (i > 0 || Store.tags(ctx).isEmpty()) Divider()
                         ValueRow(c.label, if (c.fix != null) "fix" else "", c.hint) { host.fix(c) }
@@ -121,7 +122,7 @@ private fun create(ctx: android.content.Context, nav: Nav) {
 @Composable
 private fun AlarmCard(a: AlarmDef, host: Host, onClick: () -> Unit) {
     val ctx = LocalContext.current
-    val at = Engine.nextAt(a)
+    val at = Engine.nextAt(ctx, a)
     TCard(onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f)) {
@@ -153,7 +154,7 @@ fun EditScreen(nav: Nav, host: Host, id: String) {
     var dialog by remember { mutableStateOf<String?>(null) }
     val a = Store.alarm(ctx, id)
     if (a == null) { LaunchedEffect(Unit) { nav.back() }; return }
-    val at = Engine.nextAt(a)
+    val at = Engine.nextAt(ctx, a)
     val today = LocalDate.now()
     SubPage(a.name, nav, { CircleButton(Ic.EDIT, "Rename") { dialog = "name" } }) {
         if (Engine.locked(ctx, a)) item { Note("🔒 Locked until it rings: you can only make it stricter, or up to 2 h earlier.") }
@@ -216,7 +217,10 @@ fun EditScreen(nav: Nav, host: Host, id: String) {
                     }
                 }
                 if (tags.isNotEmpty()) Divider()
-                ValueRow("Pair a new tag", "+") { host.pair(true) }
+                if (host.hasNfc) { ValueRow("Pair a new NFC tag", "+") { host.pair(true) }; Divider() }
+                ValueRow("Make a QR code", "+") { host.makeQr() }
+                Divider()
+                ValueRow("Scan a QR code", "+") { host.scanQr(true) }
             }
         }
         if (a.tags.size > 1) {
@@ -238,6 +242,8 @@ fun EditScreen(nav: Nav, host: Host, id: String) {
                 if (a.awakeMin > 0) { Divider(); ToggleRow("Answer with the tag", a.awakeScan, "instead of a button") { host.save(a.copy(awakeScan = it)) } }
                 Divider()
                 ValueRow("Sunrise", if (a.sunriseMin == 0) "off" else "${a.sunriseMin} min before", "the screen brightens, lay the phone face up") { dialog = "sunrise" }
+                Divider()
+                ValueRow("Escalate", if (a.escalateMin == 0) "off" else "after ${a.escalateMin} min", "still ringing then: flashlight blinks, hardest vibration, full volume") { dialog = "escalate" }
             }
         }
 
@@ -277,6 +283,7 @@ fun EditScreen(nav: Nav, host: Host, id: String) {
         }
         "awake" -> listOf(0, 3, 5, 7, 10, 15).let { o -> ChoiceDialog("Awake *check*", o.map { if (it == 0) "Off" else "after $it min" }, o.indexOf(a.awakeMin), { dialog = null }) { host.save(a.copy(awakeMin = o[it])); dialog = null } }
         "sunrise" -> listOf(0, 5, 10, 20).let { o -> ChoiceDialog("Sunrise", o.map { if (it == 0) "Off" else "$it min before" }, o.indexOf(a.sunriseMin), { dialog = null }) { host.save(a.copy(sunriseMin = o[it])); dialog = null } }
+        "escalate" -> listOf(0, 2, 3, 5, 10).let { o -> ChoiceDialog("*Escalate*", o.map { if (it == 0) "Off" else "after $it min of ringing" }, o.indexOf(a.escalateMin), { dialog = null }) { host.save(a.copy(escalateMin = o[it])); dialog = null } }
         "delete" -> ChoiceDialog("Delete *${a.name}*?", listOf("Yes, delete it"), -1, { dialog = null }) { dialog = null; val no = Engine.delete(ctx, id); if (no != null) host.toast(no) else nav.back() }
     }
 }

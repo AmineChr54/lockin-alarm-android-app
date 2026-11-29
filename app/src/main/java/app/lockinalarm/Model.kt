@@ -20,7 +20,10 @@ enum class BuildUp(val label: String) {
     }
 }
 
-data class TagRef(val uid: String, val name: String)
+/** A paired tag. [qr] = the content of a QR code this app made, so it can be printed again. */
+data class TagRef(val uid: String, val name: String, val qr: String? = null) {
+    val isQr get() = Qr.isQr(uid)
+}
 
 /**
  * One alarm. [days] = minutes after midnight Mon..Sun, -1 = off. [dates] overrides single dates: -1 = skipped,
@@ -49,6 +52,8 @@ data class AlarmDef(
     val awakeScan: Boolean = false,
     /** Minutes of sunrise before the ring, 0 = off. */
     val sunriseMin: Int = 0,
+    /** Minutes of ringing without a scan until the flashlight blinks and it vibrates as hard as it can, 0 = off. */
+    val escalateMin: Int = 0,
 ) {
     val hasTimes get() = days.any { it >= 0 } || dates.values.any { it >= 0 }
 
@@ -60,7 +65,7 @@ data class AlarmDef(
         .put("sound", sound ?: JSONObject.NULL).put("soundName", soundName ?: JSONObject.NULL)
         .put("buildUp", buildUp.name).put("forceMax", forceMax).put("vibrate", vibrate)
         .put("snoozes", JSONArray(snoozes)).put("snoozeScan", snoozeScan)
-        .put("awakeMin", awakeMin).put("awakeScan", awakeScan).put("sunriseMin", sunriseMin)
+        .put("awakeMin", awakeMin).put("awakeScan", awakeScan).put("sunriseMin", sunriseMin).put("escalateMin", escalateMin)
 
     companion object {
         const val MAX_SNOOZES = 3
@@ -91,6 +96,7 @@ data class AlarmDef(
                 awakeMin = o.optInt("awakeMin", d.awakeMin).coerceIn(0, 30),
                 awakeScan = o.optBoolean("awakeScan", false),
                 sunriseMin = o.optInt("sunriseMin", 0).coerceIn(0, 30),
+                escalateMin = o.optInt("escalateMin", 0).coerceIn(0, 15),
             )
         }
     }

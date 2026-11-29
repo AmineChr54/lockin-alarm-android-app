@@ -22,7 +22,7 @@ import java.util.zip.ZipOutputStream
 class RulesTest {
     private val zone = ZoneId.of("Europe/Berlin")
     private fun ms(d: Int, h: Int, m: Int = 0) = LocalDateTime.of(2026, 11, d, h, m).atZone(zone).toInstant().toEpochMilli()
-    private val a = AlarmDef("a", on = true, days = List(7) { 510 }, tags = listOf("t1"), route = Route.RANDOM, snoozes = listOf(5, 3), snoozeScan = true, awakeMin = 7, awakeScan = true, buildUp = BuildUp.FADE30)
+    private val a = AlarmDef("a", on = true, days = List(7) { 510 }, tags = listOf("t1"), route = Route.RANDOM, snoozes = listOf(5, 3), snoozeScan = true, awakeMin = 7, awakeScan = true, buildUp = BuildUp.FADE30, escalateMin = 3)
     private fun refuse(n: AlarmDef?, now: Long = ms(18, 23), hours: Int = 10) = Lock.refuse(a, n, now, hours, zone)
 
     @Test fun lockWindow() {
@@ -39,6 +39,7 @@ class RulesTest {
             a.copy(dates = mapOf(d to 10)), a.copy(tags = emptyList()), a.copy(tags = listOf("t1", "bed")), a.copy(tags = listOf("bed")), a.copy(route = Route.ANY),
             a.copy(snoozes = listOf(5, 3, 1)), a.copy(snoozes = listOf(5, 4)), a.copy(snoozeScan = false), a.copy(awakeMin = 0), a.copy(awakeMin = 10), a.copy(awakeScan = false),
             a.copy(sound = "silence"), a.copy(forceMax = false), a.copy(vibrate = false), a.copy(buildUp = BuildUp.STAGES),
+            a.copy(escalateMin = 0), a.copy(escalateMin = 5),
         ).forEach { assertNotNull("$it", refuse(it)) }
     }
 
@@ -46,8 +47,23 @@ class RulesTest {
         listOf(
             a, a.copy(days = List(7) { 480 }), a.copy(dates = mapOf(LocalDate.of(2026, 11, 19) to 400)), a.copy(route = Route.ORDER), a.copy(snoozes = emptyList()),
             a.copy(snoozes = listOf(4, 1)), a.copy(awakeMin = 3), a.copy(buildUp = BuildUp.INSTANT), a.copy(text = "UP"), a.copy(name = "x"), a.copy(sunriseMin = 10),
+            a.copy(escalateMin = 2),
         ).forEach { assertNull("$it", refuse(it)) }
     }
+
+    // ---- vacation mode and the lock ----
+    @Test fun lockedRingCantBePaused() {
+        val all = listOf(a.copy(name = "Morning"))
+        val thu = LocalDate.of(2026, 11, 19)
+        assertNotNull(Lock.refusePause(all, thu.plusDays(3), ms(18, 23), 10, zone, null)) // would drop Thu 08:30, locked
+        assertNull(Lock.refusePause(all, thu, ms(18, 23), 10, zone, null)) // back on Thu: the locked ring stays
+        assertNull(Lock.refusePause(all, thu.plusDays(3), ms(18, 12), 10, zone, null)) // not locked yet
+        assertNull(Lock.refusePause(all, thu.plusDays(3), ms(18, 23), 0, zone, null)) // no lock
+    }
+
+    @Test fun pausedAlarmIsNotLocked() = assertNull(Lock.refuse(a, null, ms(18, 23), 10, zone, LocalDate.of(2026, 11, 25)))
+
+    @Test fun escalationSurvivesJson() = assertEquals(3, AlarmDef.of(a.json()).escalateMin)
 
     // ---- stats ----
     private fun r(day: Int, snoozes: Int = 0, exit: Boolean = false, missed: Boolean = false) = Record("a", ms(day, 8, 30), 20, snoozes, 0, exit, false, missed)

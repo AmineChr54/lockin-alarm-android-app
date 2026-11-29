@@ -17,6 +17,12 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +55,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.lockinalarm.AlarmDef
 import app.lockinalarm.Check
+import app.lockinalarm.Qr
+import app.lockinalarm.TagRef
 import app.lockinalarm.Store
 import java.time.LocalDate
 import java.util.Locale
@@ -67,6 +75,16 @@ class Host(
     val fix: (Check) -> Unit,
     val exportPack: () -> Unit,
     val importPack: () -> Unit,
+    val hasNfc: Boolean,
+    val qrScanning: State<Boolean>,
+    val scanQr: (Boolean) -> Unit,
+    val qrFound: (String) -> Unit,
+    /** Makes a new code of our own and shows it in [made]. */
+    val makeQr: () -> Unit,
+    val made: State<TagRef?>,
+    val doneMade: () -> Unit,
+    val printQr: (TagRef) -> Unit,
+    val shareQr: (TagRef) -> Unit,
 )
 
 /** Navigation: a stack of route strings. Tabs reset it; sub-screens push. */
@@ -91,6 +109,7 @@ private val TABS = listOf("alarms", "tags", "stats", "settings")
 fun App(host: Host, nav: Nav) {
     tick()
     BackHandler(enabled = nav.stack.size > 1) { nav.back() }
+    BackHandler(enabled = host.qrScanning.value) { host.scanQr(false) }
     val tabs = listOf(
         NavItem("alarms", Ic.ALARM, "Alarms"), NavItem("tags", Ic.TAG, "Tags"),
         NavItem("stats", Ic.CHART, "Stats"), NavItem("settings", Ic.SETTINGS, "Settings"),
@@ -120,6 +139,8 @@ fun App(host: Host, nav: Nav) {
             enter = slideInVertically { it * 2 } + fadeIn(), exit = slideOutVertically { it * 2 } + fadeOut(),
         ) { PillNav(tabs, if (onTab) route else "alarms") { nav.tab(it) } }
         PairSheet(host, Modifier.align(Alignment.BottomCenter))
+        MadeSheet(host, Modifier.align(Alignment.BottomCenter))
+        if (host.qrScanning.value) QrScreen("Scan your *QR code*", null, { host.scanQr(false) }) { host.qrFound(it) }
     }
 }
 
@@ -163,6 +184,28 @@ private fun PairSheet(host: Host, modifier: Modifier) {
             Text(starred("Hold a tag to the *back*"), style = T.serif(28))
             Text("Any NFC sticker or card with a fixed ID works. Nothing is written to it.", style = T.sans(14), color = C.muted, textAlign = TextAlign.Center)
             BigButton("Cancel", color = C.card, textColor = C.text) { host.pair(false) }
+        }
+    }
+}
+
+/** A code the app just made: print it, share it, or both. */
+@Composable
+private fun MadeSheet(host: Host, modifier: Modifier) {
+    val t = host.made.value
+    AnimatedVisibility(t != null, modifier, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+        val tag = t ?: return@AnimatedVisibility
+        val img = remember(tag.uid) { Qr.printable(tag.qr!!, tag.name).asImageBitmap() }
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)).background(C.cardHi).navigationBarsPadding()
+                .verticalScroll(rememberScrollState()).padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(starred("Your *QR code*"), style = T.serif(28))
+            Image(img, contentDescription = "QR code ${tag.name}", modifier = Modifier.heightIn(max = 300.dp).clip(RoundedCornerShape(12.dp)))
+            Text("Print it and tape it where you have to get up for, like the kitchen. Don't keep a photo of it near your bed.", style = T.sans(14), color = C.muted, textAlign = TextAlign.Center)
+            BigButton("*Print* it") { host.printQr(tag) }
+            BigButton("Send it to a computer", color = C.card, textColor = C.text) { host.shareQr(tag) }
+            BigButton("Done", color = C.card, textColor = C.text) { host.doneMade() }
         }
     }
 }

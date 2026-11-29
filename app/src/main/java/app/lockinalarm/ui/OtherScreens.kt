@@ -55,7 +55,7 @@ fun TagsScreen(host: Host) {
     val tags = Store.tags(ctx)
     Page {
         item { Title("Your *tags*") }
-        item { Note(if (tags.isEmpty()) "Stick an NFC tag somewhere you have to get up for: bathroom mirror, coffee machine, front door." else "Keep a spare somewhere safe. Pair it here and add it to the alarm.") }
+        item { Note(if (tags.isEmpty()) (if (host.hasNfc) "Stick an NFC tag or a printed QR code" else "Print a QR code and tape it") + " somewhere you have to get up for: kitchen, bathroom mirror, front door." else "Keep a spare somewhere safe. Pair it here and add it to the alarm.") }
         if (tags.isNotEmpty()) item {
             Group {
                 tags.forEachIndexed { i, t ->
@@ -66,13 +66,21 @@ fun TagsScreen(host: Host) {
                             Text(t.name, style = T.sans(15))
                             Text(if (used.isEmpty()) "not used" else "stops $used", style = T.sans(12), color = C.muted)
                         }
+                        if (t.qr != null) CircleButton(Ic.PRINT, "Print ${t.name} again", size = 38.dp) { host.printQr(t) }
                         CircleButton(Ic.EDIT, "Rename ${t.name}", size = 38.dp) { edit = t }
                         CircleButton(Ic.TRASH, "Remove ${t.name}", size = 38.dp) { remove = t }
                     }
                 }
             }
         }
-        item { BigButton("Pair a *tag*") { host.pair(true) } }
+        if (host.hasNfc) item { BigButton("Pair an NFC *tag*") { host.pair(true) } }
+        item {
+            Group {
+                ValueRow("Make a QR code", "print", "print it, tape it up, scan it with the camera") { host.makeQr() }
+                Divider()
+                ValueRow("Scan a QR code", "scan", "any printed QR code that stays where it is") { host.scanQr(true) }
+            }
+        }
         item { Note("Lost every tag? After a minute of ringing the alarm screen offers a slow way out: typing sentences for about five minutes.") }
     }
     edit?.let { t -> InputDialog("Tag *name*", t.name, hint = "Where it is, e.g. Bathroom.", onDismiss = { edit = null }) { v ->
@@ -195,6 +203,8 @@ private fun Key(color: Color, label: String) = Row(verticalAlignment = Alignment
 }
 
 // ================= settings =================
+private val SHORT = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)
+
 @Composable
 fun SettingsScreen(host: Host) {
     val ctx = LocalContext.current
@@ -210,6 +220,16 @@ fun SettingsScreen(host: Host) {
             }
         }
         item { Note("It can't stop you from uninstalling the app or force-stopping it in the phone's settings. Nothing can.") }
+        item { SectionHeader("Time *off*") }
+        item {
+            Group {
+                val r = Engine.backOn(ctx)
+                ValueRow("Vacation mode", if (r == null) "off" else "until " + r.minusDays(1).format(SHORT), if (r == null) "no alarm rings until a day you pick" else "rings again from " + r.format(SHORT)) {
+                    if (r == null) host.pickDate { d -> Engine.setPause(ctx, d.plusDays(1))?.let(host.toast) } else dialog = "pause"
+                }
+            }
+        }
+        item { Note("You pick the last day off. The commitment lock still counts: a locked alarm can't be paused.") }
         item { SectionHeader("At *bedtime*") }
         item {
             Group {
@@ -237,6 +257,10 @@ fun SettingsScreen(host: Host) {
     }
     when (dialog) {
         "lock" -> listOf(0, 1, 2, 4, 6, 8, 10, 12).let { o -> ChoiceDialog("Commitment *lock*", o.map { if (it == 0) "Off" else "$it h before it rings" }, o.indexOf(Store.lockHours(ctx)), { dialog = null }) { Engine.setLockHours(ctx, o[it])?.let(host.toast); dialog = null } }
+        "pause" -> ChoiceDialog("Vacation *mode*", listOf("End it now", "Pick another last day"), -1, { dialog = null }) {
+            dialog = null
+            if (it == 0) Engine.setPause(ctx, null)?.let(host.toast) else host.pickDate { d -> Engine.setPause(ctx, d.plusDays(1))?.let(host.toast) }
+        }
         "pre" -> listOf(0, 6, 7, 8, 9, 10).let { o -> ChoiceDialog("Check before *bed*", o.map { if (it == 0) "Off" else "$it h before the alarm" }, o.indexOf(Store.preflightHours(ctx)), { dialog = null }) { Store.setPreflightHours(ctx, o[it]); Engine.rearm(ctx); dialog = null } }
     }
 }

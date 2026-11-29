@@ -17,6 +17,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.FileProvider
+import androidx.print.PrintHelper
 import app.lockinalarm.ui.App
 import app.lockinalarm.ui.Host
 import app.lockinalarm.ui.LockInTheme
@@ -27,6 +28,8 @@ import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
     private val pairing = mutableStateOf(false)
+    private val qrScanning = mutableStateOf(false)
+    private val made = mutableStateOf<TagRef?>(null)
     private val nav = Nav("alarms")
     /** Which alarm the open picker is for (survives the activity being recreated meanwhile). */
     private var pickFor: String? = null
@@ -45,6 +48,10 @@ class MainActivity : ComponentActivity() {
     }
     private val packPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(::importPack) }
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { Store.bump() }
+    private val askCameraToScan = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) qrScanning.value = true else toast("The camera is needed to scan a QR code")
+    }
+    private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { Store.bump() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,6 +75,15 @@ class MainActivity : ComponentActivity() {
             fix = { c -> if (c.fix == null) toast(c.hint) else try { startActivity(c.fix) } catch (e: Exception) { toast("Open the phone settings for this") } },
             exportPack = ::exportPack,
             importPack = { if (Engine.anyLocked(this)) toast("Locked until it rings 🔒") else packPicker.launch(arrayOf("*/*")) },
+            hasNfc = Checks.nfc(this) != null,
+            qrScanning = qrScanning,
+            scanQr = ::scanQr,
+            qrFound = { qrScanning.value = false; paired(Qr.uid(it)) },
+            makeQr = ::makeQr,
+            made = made,
+            doneMade = { made.value = null },
+            printQr = ::printQr,
+            shareQr = ::shareQr,
         )
         setContent { LockInTheme { App(host, nav) } }
     }
@@ -102,7 +118,7 @@ class MainActivity : ComponentActivity() {
     // ---------- NFC ----------
     private fun pair(on: Boolean) {
         val nfc = Checks.nfc(this)
-        if (on && nfc == null) { toast("This phone has no NFC"); return }
+        if (on && nfc == null) { toast("This phone has no NFC: use a QR code (Tags)"); return }
         if (on && !nfc!!.isEnabled) { toast("Turn on NFC first"); return }
         pairing.value = on
         updateReader()
@@ -123,10 +139,50 @@ class MainActivity : ComponentActivity() {
         val tags = Store.tags(this)
         tags.firstOrNull { it.uid == uid }?.let { toast("Already paired: ${it.name}"); return }
         // phones and some cards make up a new ID (08...) every time: useless as an alarm tag
-        if (uid.length == 8 && uid.startsWith("08")) { toast("This one changes its ID every time, use another tag"); return }
-        Store.setTags(this, tags + TagRef(uid, "Tag ${tags.size + 1}"))
+        if (!Qr.isQr(uid) && uid.length == 8 && uid.startsWith("08")) { toast("This one changes its ID every time, use another tag"); return }
+        addTag(TagRef(uid, if (Qr.isQr(uid)) "QR code ${tags.count { it.isQr } + 1}" else "Tag ${tags.size + 1}"))
         toast("Paired. Give it a name under Tags")
-        Log.i(TAG, "paired a tag (${uid.length / 2} byte id)")
+        Log.i(TAG, if (Qr.isQr(uid)) "paired a QR code" else "paired a tag (${uid.length / 2} byte id)")
+    }
+
+    private fun addTag(t: TagRef) {
+        Store.setTags(this, Store.tags(this) + t)
+        // an alarm without a tag can't be switched on: the first tag is for it
+        Store.alarms(this).filter { it.tags.isEmpty() }.forEach { Engine.save(this, it.copy(tags = listOf(t.uid))) }
+    }
+
+    // ---------- QR codes ----------
+    private fun scanQr(on: Boolean) {
+        if (on && !Qr.cameraAllowed(this)) { askCameraToScan.launch(Manifest.permission.CAMERA); return }
+        if (on) pair(false)
+        qrScanning.value = on
+    }
+
+    /** A new code of our own, paired right away, to print. */
+    private fun makeQr() {
+        val code = Qr.newCode()
+        val t = TagRef(Qr.uid(code), "QR code ${Store.tags(this).count { it.isQr } + 1}", code)
+        addTag(t)
+        made.value = t
+        // ask now: in the morning, half asleep, is the wrong moment for a permission dialog
+        if (!Qr.cameraAllowed(this)) askCamera.launch(Manifest.permission.CAMERA)
+        Log.i(TAG, "made a QR code")
+    }
+
+    private fun printQr(t: TagRef) {
+        val code = t.qr ?: return
+        try { PrintHelper(this).apply { scaleMode = PrintHelper.SCALE_MODE_FIT }.printBitmap("Lock In ${t.name}", Qr.printable(code, t.name)) }
+        catch (e: Exception) { Log.w(TAG, "print: $e"); toast("Printing doesn't work here, use Share") }
+    }
+
+    private fun shareQr(t: TagRef) {
+        val code = t.qr ?: return
+        try {
+            val f = File(File(cacheDir, "share").apply { mkdirs() }, "lockin-qr.png")
+            f.outputStream().use { Qr.printable(code, t.name).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            val uri = FileProvider.getUriForFile(this, "$packageName.share", f)
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Send it to a printer or a computer"))
+        } catch (e: Exception) { Log.w(TAG, "share qr: $e"); toast("Couldn't make the picture") }
     }
 
     // ---------- files ----------
